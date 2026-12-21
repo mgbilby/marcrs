@@ -114,6 +114,84 @@ pub fn parse(text: &str) -> Result<Vec<Record>> {
     Ok(records)
 }
 
+/// Serialize `records` as Aleph sequential text.
+pub fn write_records(records: &[Record]) -> Result<String> {
+    let mut out = String::new();
+    for record in records {
+        out.push_str(&write_record(record)?);
+    }
+    Ok(out)
+}
+
+/// Serialize one record as Aleph sequential lines.
+///
+/// The nine-column record number is the digits of `001`, left-padded with
+/// zeros, because the format has no other place for a system number: a record
+/// whose `001` carries none, or more than nine, is refused rather than
+/// renumbered. Blanks in the leader and in control fields are written as `^`,
+/// as the export cannot carry a trailing space. Data-field values are written
+/// verbatim, so a literal `^` inside one stays a caret: only the leader and
+/// the control fields read it back as a blank.
+pub fn write_record(record: &Record) -> Result<String> {
+    let number = record_number(record)?;
+    let mut out = String::new();
+    out.push_str(&line(
+        &number,
+        "LDR",
+        "  ",
+        &blanks_to_carets(&record.leader),
+    ));
+    for field in &record.fields {
+        if field.tag.as_str() < "010" {
+            let Some(value) = &field.control_value else {
+                return Err(MarcError::Malformed(format!(
+                    "aleph: control field {} holds no value",
+                    field.tag
+                )));
+            };
+            out.push_str(&line(&number, &field.tag, "  ", &blanks_to_carets(value)));
+            continue;
+        }
+        let mut content = String::new();
+        for subfield in &field.subfields {
+            content.push_str("$$");
+            content.push(subfield.code);
+            content.push_str(&subfield.value);
+        }
+        let indicators: String = [field.ind1, field.ind2].into_iter().collect();
+        out.push_str(&line(&number, &field.tag, &indicators, &content));
+    }
+    Ok(out)
+}
+
+fn line(number: &str, tag: &str, indicators: &str, content: &str) -> String {
+    format!("{number} {tag}{indicators} L {content}\n")
+}
+
+fn blanks_to_carets(value: &str) -> String {
+    value.replace(' ', "^")
+}
+
+fn record_number(record: &Record) -> Result<String> {
+    let digits: String = record
+        .control_number()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect();
+    if digits.is_empty() {
+        return Err(MarcError::Malformed(
+            "aleph: 001 holds no digits for the nine-column record number".to_string(),
+        ));
+    }
+    if digits.len() > 9 {
+        return Err(MarcError::Malformed(format!(
+            "aleph: the digits of 001 ({digits}) do not fit nine columns"
+        )));
+    }
+    Ok(format!("{digits:0>9}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,5 +253,57 @@ mod tests {
     #[test]
     fn skips_blank_lines() {
         assert_eq!(parse("\n   \n000000001 001   L x\n").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn writes_what_it_reads() {
+        let records = parse(TWO).unwrap();
+        let text = write_records(&records).unwrap();
+        assert_eq!(text.lines().next(), Some("000000001 LDR   L 00000nam^a2200000^a^4500"));
+        assert_eq!(text.lines().nth(1), Some("000000001 001   L ocm1"));
+        assert_eq!(text.lines().nth(2), Some("000000001 24510 L $$aTitle /$$cSomeone."));
+        let again = parse(&text).unwrap();
+        assert_eq!(again.len(), 2);
+        assert_eq!(again[0].leader, records[0].leader);
+        assert_eq!(again[0].control_number(), Some("ocm1"));
+        assert_eq!(again[0].subfield("245", 'a'), Some("Title /"));
+        assert_eq!(again[1].subfield("650", 'a'), Some("Subject."));
+    }
+
+    #[test]
+    fn pads_the_record_number_to_nine_columns() {
+        let mut record = Record::new(DEFAULT_LEADER);
+        record.fields.push(Field::control("001", "ocm1"));
+        let text = write_record(&record).unwrap();
+        assert_eq!(text.lines().nth(1), Some("000000001 001   L ocm1"));
+    }
+
+    #[test]
+    fn refuses_a_record_with_no_number_or_too_many_digits() {
+        let mut record = Record::new(DEFAULT_LEADER);
+        assert!(write_record(&record).is_err());
+        record.fields.push(Field::control("001", "1234567890"));
+        assert!(write_record(&record).is_err());
+    }
+
+    #[test]
+    fn a_caret_in_a_data_value_stays_a_caret() {
+        let mut record = Record::new(DEFAULT_LEADER);
+        record.fields.push(Field::control("001", "1"));
+        record
+            .fields
+            .push(Field::data("245", '1', '0').with('a', "a^b"));
+        let records = parse(&write_record(&record).unwrap()).unwrap();
+        assert_eq!(records[0].subfield("245", 'a'), Some("a^b"));
+    }
+
+    #[test]
+    fn refuses_a_control_tag_that_holds_subfields() {
+        let mut record = Record::new(DEFAULT_LEADER);
+        record.fields.push(Field::control("001", "1"));
+        record
+            .fields
+            .push(Field::data("005", ' ', ' ').with('a', "x"));
+        assert!(write_record(&record).is_err());
     }
 }

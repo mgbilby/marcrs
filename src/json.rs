@@ -1,6 +1,6 @@
 //! A small JSON reader and string writer, enough for MARC-in-JSON.
 //!
-//! The crate has no dependencies, so this is here rather than pulled in.
+//! The crate has no required dependencies, so this is here rather than pulled in.
 //! It is deliberately minimal and has one property a general-purpose JSON
 //! library usually does not: **object members keep their order**. MARC-in-
 //! JSON encodes a field as a one-member object and a subfield as another,

@@ -106,4 +106,5 @@ jobs:
           cd "$RUNNER_TEMP"/unpacked/marcrs-*
           cargo test --offline
           test ! -d rsmarcduck
+          test ! -f docs/WRAPPER.md
           test ! -f rust-toolchain.toml

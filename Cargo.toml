@@ -5,7 +5,7 @@ members = ["rsmarcduck"]
 default-members = ["."]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.87"
 license = "MIT"
@@ -13,7 +13,7 @@ repository = "https://github.com/mgbilby/marcrs"
 
 [package]
 name = "marcrs"
-description = "MARC 21 in pure Rust: ISO 2709, MARCXML, MARC-in-JSON, breaker text and Aleph sequential, with full MARC-8 decoding and no dependencies"
+description = "MARC 21 in pure Rust: ISO 2709, MARCXML, MARC-in-JSON, breaker text and Aleph sequential, with full MARC-8 decoding and no required dependencies"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -33,7 +33,7 @@ include = [
     "src/**",
     "tests/**",
     "examples/**",
-    "docs/**",
+    "docs/PARITY.md",
     "tools/*.py",
     "tools/lc/PROVENANCE.md",
     "Cargo.toml",

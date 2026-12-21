@@ -21,7 +21,7 @@ use std::io::Write as _;
 use std::process::ExitCode;
 
 use marcrs::record::{MarcError, Record, Result};
-use marcrs::{breaker, iso2709, marcjson, marcxml, text, unimarc, validate};
+use marcrs::{alephseq, breaker, iso2709, marcjson, marcxml, text, unimarc, validate};
 
 /// What a path says its contents are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,7 +136,12 @@ fn as_text(path: &str, bytes: &[u8]) -> Result<String> {
         .map_err(|e| MarcError::Malformed(format!("{path}: not UTF-8 ({e})")))
 }
 
-fn write_records(path: &str, records: &[Record], tags: Option<&[String]>) -> Result<()> {
+fn write_records(
+    path: &str,
+    records: &[Record],
+    tags: Option<&[String]>,
+    unimarc: bool,
+) -> Result<()> {
     let format =
         Format::of(path).ok_or_else(|| MarcError::Malformed(format!("{path}: unknown extension")))?;
     let filtered: Vec<Record> = match tags {
@@ -144,6 +149,13 @@ fn write_records(path: &str, records: &[Record], tags: Option<&[String]>) -> Res
         None => records.to_vec(),
     };
     let body = match format {
+        Format::Iso2709 if unimarc => {
+            let mut out = Vec::new();
+            for record in &filtered {
+                out.extend(unimarc::write_record(record)?);
+            }
+            out
+        }
         Format::Iso2709 => {
             let mut out = Vec::new();
             for record in &filtered {
@@ -154,11 +166,7 @@ fn write_records(path: &str, records: &[Record], tags: Option<&[String]>) -> Res
         Format::MarcXml => marcxml::write_collection(&filtered).into_bytes(),
         Format::MarcJson => marcjson::write_collection(&filtered).into_bytes(),
         Format::Breaker => breaker::write_collection(&filtered).into_bytes(),
-        Format::AlephSeq => {
-            return Err(MarcError::Malformed(
-                "Aleph sequential is read-only in this crate".to_string(),
-            ))
-        }
+        Format::AlephSeq => alephseq::write_records(&filtered)?.into_bytes(),
         Format::Text => text::write_collection(&filtered).into_bytes(),
     };
     std::fs::write(path, body).map_err(|e| MarcError::Malformed(format!("{path}: {e}")))
@@ -209,13 +217,14 @@ fn usage() -> ExitCode {
     eprintln!(
         "marcrs — MARC 21 files\n\
          \n\
-         marcrs convert <in> <out> [--tags 245,650]   read one format, write another\n\
+         marcrs convert <in> <out> [--tags 245,650] [--unimarc]   read one format, write another\n\
          marcrs count <in>                            records, and how many failed\n\
          marcrs query <in> <expression>               matching record numbers and 001\n\
          marcrs validate <in>                         structural issues; exit 1 on errors\n\
-         marcrs select <in> <col,col,...>             TSV: one row per record, one column per selector\n\
+         marcrs select <in> <col,col,...>             TSV: one row per record, one column per spec\n\
          \n\
          Formats by extension: .mrc .marc .xml .json .ndjson .mrk .seq .txt\n\
+         --unimarc writes ISO 2709 as UNIMARC.\n\
          Compressed input (.gz, .zst) needs the `gzip` / `zstd` features.\n\
          Query syntax: \\`marcrs help\\` in the README; e.g. '245$a ~ \"catalog\" and 650 exists'"
     );
@@ -227,6 +236,7 @@ fn convert(args: &[String]) -> std::result::Result<ExitCode, String> {
     let mut output = None;
     let mut tags: Option<Vec<String>> = None;
     let mut ignore_errors = false;
+    let mut unimarc = false;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
@@ -235,6 +245,7 @@ fn convert(args: &[String]) -> std::result::Result<ExitCode, String> {
                 tags = Some(list.split(',').map(str::to_string).collect());
             }
             "--ignore-errors" => ignore_errors = true,
+            "--unimarc" => unimarc = true,
             other if input.is_none() => input = Some(other.to_string()),
             other if output.is_none() => output = Some(other.to_string()),
             other => return Err(format!("unexpected argument `{other}`")),
@@ -258,7 +269,8 @@ fn convert(args: &[String]) -> std::result::Result<ExitCode, String> {
             ));
         }
     }
-    write_records(&output, &loaded.records, tags.as_deref()).map_err(|e| format!("{output}: {e}"))?;
+    write_records(&output, &loaded.records, tags.as_deref(), unimarc)
+        .map_err(|e| format!("{output}: {e}"))?;
     eprintln!(
         "marcrs: {} records converted{}",
         loaded.records.len(),
@@ -320,33 +332,31 @@ fn query(args: &[String]) -> std::result::Result<ExitCode, String> {
 
 /// `select`: one row per record, one column per selector, tab-separated.
 ///
-/// A column is any selector the query language accepts — `001`, `245$a`,
-/// `LDR/06` — and a repeated selector yields every value it addresses, joined
-/// by `" | "`, so a record with three 650$a subjects stays one row. That is
-/// the difference from `read_marc_subfields`, which returns one row per
-/// subfield; use `convert` for the analytical shape.
+/// A column is any MARCspec expression — `001`, `245$a`, `2XX`, `245{1,4}`,
+/// `245[0]`, `LDR/06` — or, where MARCspec has nothing to say, a selector of
+/// the query language. A column yields every value it addresses, joined by
+/// `" | "`, so a record with three 650$a subjects stays one row. That is the
+/// difference from `read_marc_subfields`, which returns one row per subfield;
+/// use `convert` for the analytical shape.
 fn select(args: &[String]) -> std::result::Result<ExitCode, String> {
     let (input, columns) = match args {
         [input, columns] => (input, columns),
         _ => return Ok(usage()),
     };
-    let selectors: Vec<marcrs::query::Selector> = columns
-        .split(',')
-        .map(|spec| {
-            marcrs::query::Selector::parse(spec.trim())
-                .map_err(|e| format!("column `{spec}`: {e}"))
-        })
+    let selectors: Vec<Column> = split_columns(columns)
+        .into_iter()
+        .map(|spec| Column::parse(spec.trim()).map_err(|e| format!("column `{spec}`: {e}")))
         .collect::<std::result::Result<_, _>>()?;
     let bytes = read_input(input)?;
     let loaded = read_records(input, &bytes).map_err(|e| format!("{input}: {e}"))?;
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
-    let header: Vec<String> = selectors.iter().map(|s| s.to_string()).collect();
+    let header: Vec<String> = selectors.iter().map(Column::show).collect();
     let _ = writeln!(out, "{}", header.join("\t"));
     for record in &loaded.records {
         let row: Vec<String> = selectors
             .iter()
-            .map(|selector| selector.values(record).join(" | "))
+            .map(|column| column.values(record).join(" | "))
             .collect();
         let _ = writeln!(out, "{}", row.join("\t"));
     }
@@ -356,6 +366,59 @@ fn select(args: &[String]) -> std::result::Result<ExitCode, String> {
         loaded.failures.len()
     );
     Ok(ExitCode::SUCCESS)
+}
+
+/// The columns of a `select` argument, split on the commas that separate
+/// them: `{1,0}` and `[0-2]` hold commas of their own.
+fn split_columns(text: &str) -> Vec<&str> {
+    let mut columns = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0;
+    for (index, byte) in text.bytes().enumerate() {
+        match byte {
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => {
+                columns.push(&text[start..index]);
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    columns.push(&text[start..]);
+    columns
+}
+
+/// One `select` column: a MARCspec expression when it parses as one, the
+/// query language's own selector otherwise.
+enum Column {
+    Spec(marcrs::marcspec::Spec),
+    Query(marcrs::query::Selector),
+}
+
+impl Column {
+    fn parse(text: &str) -> Result<Column> {
+        match marcrs::marcspec::Spec::parse(text) {
+            Ok(spec) => Ok(Column::Spec(spec)),
+            Err(spec_error) => marcrs::query::Selector::parse(text)
+                .map(Column::Query)
+                .map_err(|_| spec_error),
+        }
+    }
+
+    fn show(&self) -> String {
+        match self {
+            Column::Spec(spec) => spec.to_string(),
+            Column::Query(selector) => selector.to_string(),
+        }
+    }
+
+    fn values(&self, record: &Record) -> Vec<String> {
+        match self {
+            Column::Spec(spec) => spec.values(record),
+            Column::Query(selector) => selector.values(record),
+        }
+    }
 }
 
 fn validate_file(args: &[String]) -> std::result::Result<ExitCode, String> {

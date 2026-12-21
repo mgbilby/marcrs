@@ -11,6 +11,9 @@ extension](https://github.com/mgbilby/duckdb-marc21), quoted from its own
 recipes, so the same question can be read in both shapes: SQL over table
 functions there, a library and a CLI here.
 
+Recipe 10 is the exception to that last sentence: it runs a process outside
+`marcrs`, so `tests/recipes.rs` does not re-run it.
+
 ## 1. Titles and subjects as a table
 
 ```sh
@@ -211,11 +214,48 @@ by magic bytes, not by name, so a misnamed `.mrc` is still read correctly.
 SELECT count(*) FROM read_marc('in.mrc.gz');
 ```
 
+## 10. Crosswalks, run from outside the crate
+
+The crosswalks are XSLT and stay XSLT. They are published with the extension,
+fetched when wanted, and never copied into this crate or linked against it.
+
+```sh
+git clone --depth 1 --branch v2.0.1 https://github.com/mgbilby/duckdb-marc21 xw
+marcrs convert tests/data/sample_utf8.mrc bibs.xml
+xsltproc xw/xslt/marcxml-to-mods.xsl bibs.xml > bibs.mods.xml
+xsltproc xw/xslt/mods-to-marcxml.xsl bibs.mods.xml > bibs.back.xml
+marcrs select bibs.back.xml '001,245$a'
+```
+
+```text
+001	245$a
+ocm00000001	Łódź and the river :
+ocm00000002	日本の歴史
+ocm00000003	The empty record
+marcrs: 3 rows, 0 unreadable
+```
+
+`marcxml-to-mods.xsl` takes the slim `collection` written by recipe 4 and emits
+a `modsCollection` of three records; `mods-to-marcxml.xsl` brings them back, and
+the diacritics and the CJK title survive the round trip because `marcrs` decoded
+MARC-8 on the way in. `xw/xslt/registry.tsv` is the catalogue: `MARC=>MODS`,
+`MARC=>OAI_DC`, `MARC=>DCTERMS`, `MARC=>BIBFRAME2`, `MARC=>EAD3` and their
+reverse directions, plus the national-dialect readers.
+
+The MARC-8 and UTF-8 work stays here — the sheets read the MARCXML this crate
+writes, so the character-set crosswalk is not duplicated in XSLT. The step is
+deliberately outside the crate: `marcrs` ships no XSLT engine and takes no
+dependency on one, so the sheets run in whatever processor you already have.
+They are XSLT 1.0, which is why `xsltproc` and a browser engine both run them.
+
+```sql
+SELECT (marc_mods_xml(leader, fields)) FROM read_marc('bibs.mrc');
+```
+
 ## What these recipes cannot show
 
 The extension's recipes go further, and these have no equivalent here: KBART
-vendor-file import (`marc_read_kbart`), the Avram rulepack validator, XSLT
-crosswalks to MODS, Dublin Core and BIBFRAME, and harvest-and-write-back
-against an ILS API. Those want a SQL engine with an HTTP client and an XSLT
-processor. `marcrs` reads, writes, edits, queries and validates records, and
-stays dependency-free to do it.
+vendor-file import (`marc_read_kbart`), the Avram rulepack validator, and
+harvest-and-write-back against an ILS API. Those want a SQL engine with an HTTP
+client. `marcrs` reads, writes, edits, queries and validates records, and does
+it with nothing but the standard library.

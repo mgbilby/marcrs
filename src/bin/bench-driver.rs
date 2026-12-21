@@ -15,8 +15,8 @@
 //! something that looks like a result: a gap in the table is a finding, and
 //! faking one would make every other number less trustworthy.
 //!
-//! Nothing here loads DuckDB. This is the side of the comparison that does
-//! the work itself; `bench-rsmarcduck` is the side that asks the extension.
+//! Nothing here loads DuckDB. This is the side of the comparison that does the
+//! work itself; the other side hands the same tasks to the SQL engine.
 
 use std::collections::BTreeMap;
 use std::fs::File;

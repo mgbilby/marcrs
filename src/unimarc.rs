@@ -38,8 +38,10 @@
 use std::fmt;
 
 use crate::iso2709::{self, Encoding};
-use crate::record::{Record, Result};
+use crate::record::{MarcError, Record, Result};
 use crate::validate::{Issue, Severity};
+
+const LEADER_LEN: usize = 24;
 
 /// A character set UNIMARC's 100$a declares, by the manual's two-digit code.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -349,6 +351,94 @@ fn issue(severity: Severity, tag: &str, message: &str) -> Issue {
     }
 }
 
+/// Serialize `records` as UNIMARC ISO 2709, in UTF-8.
+pub fn write_records(records: &[Record]) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    for record in records {
+        out.extend(write_record(record)?);
+    }
+    Ok(out)
+}
+
+/// Serialize `record` as UNIMARC ISO 2709, in UTF-8, values normalized to NFC.
+pub fn write_record(record: &Record) -> Result<Vec<u8>> {
+    write_record_with(
+        record,
+        &iso2709::WriteOptions {
+            encoding: Encoding::Utf8,
+            normalize: iso2709::Normalization::Nfc,
+        },
+    )
+}
+
+/// Serialize `record` as UNIMARC ISO 2709 under `options`.
+///
+/// Two things separate a UNIMARC record from a MARC 21 one at the byte level,
+/// and both are the writer's job rather than the caller's: Leader/09 is
+/// undefined in UNIMARC and declares nothing, and the character sets are
+/// declared in 100$a/26-29 instead. So the leader is rewritten with 09 blank,
+/// `22` indicators and the `4500` entry map, and 100$a/26-27 says `50` — ISO
+/// 10646 — because that is what the bytes are; /28-29 is left as the record
+/// had it. A 100$a shorter than 30 characters is padded with spaces so the
+/// declaration has somewhere to sit, and a record with no 100$a keeps none:
+/// fixed-field content is the cataloguer's, not the writer's.
+///
+/// MARC-8 is not a UNIMARC encoding, so `Encoding::Marc8` is refused instead
+/// of written; `Auto` means UTF-8 here, as it does for the reader.
+pub fn write_record_with(record: &Record, options: &iso2709::WriteOptions) -> Result<Vec<u8>> {
+    let encoding = match options.encoding {
+        Encoding::Marc8 => {
+            return Err(MarcError::Malformed(
+                "unimarc: UNIMARC declares ISO 10646 or ISO 5426, not MARC-8; write UTF-8".to_string(),
+            ))
+        }
+        Encoding::Utf8 | Encoding::Auto => Encoding::Utf8,
+    };
+    let declared = declare(record);
+    let mut bytes = iso2709::write_record_with(
+        &declared,
+        &iso2709::WriteOptions {
+            encoding,
+            normalize: options.normalize,
+        },
+    )?;
+    if bytes.len() >= LEADER_LEN {
+        bytes[9] = b' ';
+    }
+    Ok(bytes)
+}
+
+fn declare(record: &Record) -> Record {
+    let mut declared = record.clone();
+    let mut leader: Vec<char> = declared.leader.chars().collect();
+    while leader.len() < 24 {
+        leader.push(' ');
+    }
+    leader.truncate(24);
+    leader[9] = ' ';
+    leader[10] = '2';
+    leader[11] = '2';
+    leader[20] = '4';
+    leader[21] = '5';
+    leader[22] = '0';
+    leader[23] = '0';
+    declared.leader = leader.into_iter().collect();
+
+    for field in declared.fields.iter_mut().filter(|field| field.tag == "100") {
+        let Some(subfield) = field.subfield_mut('a') else {
+            continue;
+        };
+        let mut chars: Vec<char> = subfield.value.chars().collect();
+        while chars.len() < 30 {
+            chars.push(' ');
+        }
+        chars[26] = '5';
+        chars[27] = '0';
+        subfield.value = chars.into_iter().collect();
+    }
+    declared
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -515,5 +605,62 @@ mod tests {
             .check()
             .iter()
             .any(|i| i.tag.as_deref() == Some("LDR/09")));
+    }
+
+    #[test]
+    fn writes_a_record_the_reader_can_take_back() {
+        let records = [sample()];
+        let bytes = write_records(&records).unwrap();
+        let read = read_records(&bytes).collect::<Result<Vec<_>>>().unwrap();
+        assert_eq!(read.len(), 1);
+        let record = &read[0];
+        assert_eq!(record.leader_pos(9), Some(' '));
+        assert_eq!(record.leader.chars().skip(10).take(2).collect::<String>(), "22");
+        assert_eq!(record.leader.chars().skip(20).take(4).collect::<String>(), "4500");
+        assert_eq!(record.control_number(), Some("FRBNF000000001"));
+        assert_eq!(Unimarc::new(record).title(), Some("Les canards du Québec"));
+        assert_eq!(Unimarc::new(record).declares_unicode(), Some(true));
+    }
+
+    #[test]
+    fn declares_iso_10646_in_100a_and_leaves_g1_alone() {
+        let mut record = sample();
+        for field in record.fields.iter_mut().filter(|field| field.tag == "100") {
+            let value = field.subfield_mut('a').unwrap();
+            let mut chars: Vec<char> = value.value.chars().collect();
+            chars[26] = '0';
+            chars[27] = '1';
+            value.value = chars.into_iter().collect();
+        }
+        let read = read_records(&write_record(&record).unwrap())
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        let data = Unimarc::new(&read[0]).general_processing_data().unwrap();
+        assert_eq!(&data[26..28], "50");
+        assert_eq!(Unimarc::new(&read[0]).declares_unicode(), Some(true));
+    }
+
+    #[test]
+    fn pads_a_short_100a_so_the_declaration_has_a_home() {
+        let mut record = sample();
+        record.remove_fields("100");
+        record
+            .fields
+            .push(Field::data("100", ' ', ' ').with('a', "20240101d2024"));
+        let read = read_records(&write_record(&record).unwrap())
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        let data = Unimarc::new(&read[0]).general_processing_data().unwrap();
+        assert_eq!(data.chars().count(), 30);
+        assert_eq!(&data[26..28], "50");
+    }
+
+    #[test]
+    fn refuses_marc8() {
+        let options = iso2709::WriteOptions {
+            encoding: Encoding::Marc8,
+            normalize: iso2709::Normalization::Nfc,
+        };
+        assert!(write_record_with(&sample(), &options).is_err());
     }
 }

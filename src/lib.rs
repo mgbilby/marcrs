@@ -1,29 +1,32 @@
-//! An independent MARC 21 implementation in Rust.
+//! Read and write MARC 21 in pure Rust: ISO 2709, MARCXML, MARC-in-JSON,
+//! breaker text, Aleph sequential and UNIMARC, with the whole MARC-8
+//! repertoire and no dependencies in the default build.
 //!
-//! This crate is the reference implementation: it has no dependencies,
-//! reads and writes MARC itself, and knows nothing about DuckDB. Its
-//! opposite number is the `rsmarcduck` crate beside it in this workspace,
-//! which owns no MARC logic at all and hands every question to the marc21
-//! DuckDB extension.
-//!
-//! The two are separate crates rather than two halves of one, because
-//! eventually each is benchmarked against the other, and that only means
-//! anything if neither can quietly borrow from the other. Nothing here can
-//! reach the wrapper, and building this crate pulls in no `duckdb`. See the
-//! README.
+//! Nothing here touches the filesystem, the network or a process: every reader
+//! takes bytes or text and every writer returns them, which is why the crate
+//! builds for `wasm32` and why a test needs no fixture on disk. Damaged input
+//! is a case rather than an exception — the ISO 2709 reader splits on the
+//! record terminator instead of trusting the leader, and yields one typed error
+//! per record it cannot read while iteration carries on.
 //!
 //! | module | what it reads and writes |
 //! |---|---|
-//! | [`alephseq`] | Aleph sequential (read) |
+//! | [`alephseq`] | Aleph sequential |
 //! | [`breaker`] | breaker mnemonic text, `.mrk` |
+//! | [`compress`] | gzip and zstd containers, by magic bytes (the `gzip` and `zstd` features) |
 //! | [`flat`] | the one-row-per-subfield projection, for comparing implementations |
 //! | [`iso2709`] | ISO 2709, the binary `.mrc` interchange format |
 //! | [`json`] | a small order-preserving JSON reader, used by [`marcjson`] |
 //! | [`marc8`] | MARC-8 to Unicode and back, over the LC code tables |
 //! | [`marcjson`] | MARC-in-JSON, including the FOLIO envelopes |
+//! | [`marcspec`] | MARCspec addressing: `245$a`, `2XX`, `LDR/06` |
 //! | [`marcxml`] | MARCXML, the Library of Congress slim schema |
-//! | [`record`] | the record model every format reads into |
+//! | [`query`] | the query language: `245$a ~ "catalog"`, `LDR/06 = a` |
+//! | [`record`] | the record model every format reads into, and its editing API |
+//! | [`text`] | the plain-text projection |
+//! | [`unimarc`] | the UNIMARC reader, writer and field view |
 //! | [`unicode`] | UTF-8 decoding and canonical normalization |
+//! | [`validate`] | structural validation, with severities |
 //!
 //! Values come out of every reader NFC-normalized, so a record read from
 //! MARC-8 ISO 2709 compares equal to the same record read from MARCXML.
@@ -53,6 +56,7 @@ pub mod iso2709;
 pub mod json;
 pub mod marc8;
 pub mod marcjson;
+pub mod marcspec;
 pub mod marcxml;
 pub mod query;
 pub mod record;
