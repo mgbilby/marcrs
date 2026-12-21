@@ -1,0 +1,109 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (${{ matrix.toolchain }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The pinned development toolchain, the crate's declared minimum, and
+        # whatever stable is today: the pin must not become the floor.
+        toolchain: ["1.93.0", "1.87.0", "stable"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.toolchain }}
+      - run: cargo test -p marcrs
+      - run: cargo test -p marcrs --release
+      # The optional decoders must stay green in every configuration, and the
+      # default build must stay dependency-free.  The MSRV is 1.87 because
+      # `ruzstd` declares it, so every lane can build every feature.
+      - run: cargo test -p marcrs --all-features
+      - run: cargo tree -p marcrs -e normal
+      - run: test -z "$(cargo tree -p marcrs -e normal --depth 1 | tail -n +2)"
+
+  wasm:
+    name: wasm32
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.93.0"
+          targets: wasm32-unknown-unknown
+      - run: cargo check -p marcrs --target wasm32-unknown-unknown
+      - run: cargo check -p marcrs --target wasm32-unknown-unknown --all-features
+
+  tables:
+    name: generated tables
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      # The committed table must be exactly what LC's file generates.  The
+      # checker compares bytes and the header embeds the input's file name, so
+      # the source must keep LC's `codetables.xml` name.
+      - run: python3 tools/gen_marc8_tables.py tools/lc/codetables.xml --check src/marc8/tables.rs
+
+  docs:
+    name: docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.93.0"
+      - run: cargo doc -p marcrs --no-deps
+
+  msrv:
+    name: MSRV policy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # A pinned development toolchain and a low MSRV only coexist if
+      # something fails when the two drift apart. This is that something.
+      - name: The pin and the declared MSRV are the one CI tests
+        run: |
+          set -eu
+          declared=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+          pinned=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          test "$declared" = "1.87" || { echo "declared MSRV is '$declared', expected 1.87"; exit 1; }
+          test "$pinned" = "1.93.0" || { echo "pinned toolchain is '$pinned', expected 1.93.0"; exit 1; }
+          echo "MSRV $declared, pinned $pinned"
+
+  package:
+    name: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.93.0"
+      # Fails if the crate cannot be published: metadata, the include list, or
+      # a path that only resolves inside the workspace.
+      - run: cargo publish -p marcrs --dry-run
+      # And the tarball must build and test on its own, with nothing fetched,
+      # and without imposing this repository's toolchain pin on consumers.
+      - name: The published tarball is self-contained
+        run: |
+          set -eu
+          cargo package -p marcrs --no-verify
+          mkdir -p "$RUNNER_TEMP/unpacked"
+          tar xzf target/package/marcrs-*.crate -C "$RUNNER_TEMP/unpacked"
+          cd "$RUNNER_TEMP"/unpacked/marcrs-*
+          cargo test --offline
+          test ! -d rsmarcduck
+          test ! -f rust-toolchain.toml

@@ -1,0 +1,26 @@
+[package]
+name = "rsmarcduck"
+description = "A thin Rust entry point to the marc21 DuckDB extension"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Unpublished, and not on crates.io by design: `duckdb` is the one dependency
+# this workspace allows, and it belongs to this crate alone.
+publish = false
+
+[features]
+default = []
+# DuckDB compiled from the duckdb crate's bundled source rather than linked
+# from the system.  Slow to build, needs nothing installed.
+bundled = ["duckdb/bundled"]
+
+[dependencies]
+# The only dependency, and the reason this is its own crate.
+duckdb = "1.10505"
+
+[[bin]]
+name = "bench-rsmarcduck"
+path = "src/bin/bench-rsmarcduck.rs"

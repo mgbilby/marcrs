@@ -1,0 +1,11 @@
+[toolchain]
+# The toolchain this repository is developed and tested against.
+#
+# It pins the *dev* toolchain for reproducibility; it is not the crate's
+# minimum.  `rust-version` in Cargo.toml stays at 1.87, and CI runs the full
+# suite on 1.87 as well, so a pinned toolchain cannot quietly raise the floor
+# for anyone depending on this crate.
+channel = "1.93.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]

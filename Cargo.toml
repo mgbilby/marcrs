@@ -1,0 +1,65 @@
+[workspace]
+members = ["rsmarcduck"]
+# `cargo test`, `cargo build` and `cargo publish` mean this crate unless a
+# member is named, so the default build stays the one with no dependencies.
+default-members = ["."]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.87"
+license = "MIT"
+repository = "https://github.com/mgbilby/marcrs"
+
+[package]
+name = "marcrs"
+description = "MARC 21 in pure Rust: ISO 2709, MARCXML, MARC-in-JSON, breaker text and Aleph sequential, with full MARC-8 decoding and no dependencies"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["marc", "marc21", "iso2709", "marcxml", "bibliographic"]
+categories = ["encoding", "parser-implementations"]
+
+# Everything the crate needs at build, test or read time.  `rsmarcduck/` is a
+# separate, unpublished crate whose only dependency is `duckdb`; it is
+# deliberately absent here, because publishing it would break this crate's
+# promise of building anywhere with nothing fetched.  `tools/lc/` holds the
+# Library of Congress tables the MARC-8 decoder is generated from; the
+# generators that read them ship, the 2.3 MB source does not.
+include = [
+    "src/**",
+    "tests/**",
+    "examples/**",
+    "docs/**",
+    "tools/*.py",
+    "tools/lc/PROVENANCE.md",
+    "Cargo.toml",
+    "README.md",
+    "LICENSE",
+    "COMPARISON.md",
+    "RECIPES.md",
+]
+
+# No dependencies by default — nothing is fetched for `cargo build` or
+# `cargo test`, and no default feature adds one.  The two decompressors are
+# opt-in: both are pure Rust and build for wasm32, and neither is reachable
+# unless a caller asks for it.
+#
+# The MSRV is the higher of the two decoders' own: `ruzstd` declares
+# `rust-version = "1.87"`, so the crate declares 1.87 and every feature is
+# buildable at the floor rather than some of them above it.
+[dependencies]
+flate2 = { version = "1", optional = true, default-features = false, features = ["rust_backend"] }
+ruzstd = { version = "0.9", optional = true }
+
+[features]
+default = []
+gzip = ["dep:flate2"]
+zstd = ["dep:ruzstd"]
+
+[[bin]]
+name = "bench-driver"
+path = "src/bin/bench-driver.rs"

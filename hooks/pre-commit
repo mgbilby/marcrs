@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Best-effort commit-time check (same rules as hooks/pre-push).
+# Note: --no-verify skips this hook; hooks/pre-push cannot be skipped.
+expected="mgbilby <21131327+mgbilby@users.noreply.github.com>"
+author=$(git log -1 --format='%an <%ae>' HEAD 2>/dev/null)
+committer=$(git log -1 --format='%cn <%ce>' HEAD 2>/dev/null)
+[ "$author" = "$expected" ] && [ "$committer" = "$expected" ] && exit 0
+echo "pre-commit: author/committer must be $expected" >&2
+echo "  (git config user.name mgbilby; git config user.email 21131327+mgbilby@users.noreply.github.com)" >&2
+exit 1
